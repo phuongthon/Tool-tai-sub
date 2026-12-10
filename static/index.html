@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lọc video YouTube</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <div class="identity"><span class="mark" aria-hidden="true">CC</span> Công cụ YouTube</div>
+      <span class="local"><i aria-hidden="true"></i> Chạy cục bộ</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro">
+      <h1>Lọc video YouTube</h1>
+      <p>Lọc theo lượt xem và tải phụ đề từng video thành tệp TXT.</p>
+    </section>
+    <form id="filter-form" class="configuration" autocomplete="off">
+      <section class="panel sources">
+        <div class="panel-heading">
+          <h2>Nguồn video</h2>
+          <label class="file-button">Nhập tệp TXT<input id="source-file" type="file" accept=".txt,text/plain"></label>
+        </div>
+        <label for="sources">Link hoặc ID YouTube</label>
+        <textarea id="sources" required maxlength="100000" spellcheck="false"
+          placeholder="https://www.youtube.com/watch?v=…&#10;https://www.youtube.com/playlist?list=…&#10;https://www.youtube.com/@tenkenh"></textarea>
+        <p class="hint">Mỗi dòng một nguồn. Có thể nhập video, playlist và kênh trong cùng danh sách.</p>
+      </section>
+      <section class="panel settings">
+        <h2>Thiết lập</h2>
+        <label for="youtube-key">Khóa API YouTube Data</label>
+        <input id="youtube-key" type="password" required maxlength="256" placeholder="Nhập khóa YouTube Data API v3">
+        <div class="grid-fields">
+          <div>
+            <label for="minimum">Lượt xem lớn hơn</label>
+            <input id="minimum" type="text" inputmode="numeric" pattern="[0-9]{1,19}" required maxlength="19" value="0">
+          </div>
+          <div>
+            <label for="language">Ngôn ngữ phụ đề</label>
+            <select id="language">
+              <option value="">Tự động</option>
+              <option value="vi">Tiếng Việt</option>
+              <option value="en">Tiếng Anh</option>
+            </select>
+          </div>
+        </div>
+        <label for="downsub-key">Khóa API DownSub <small>Không bắt buộc</small></label>
+        <input id="downsub-key" type="password" maxlength="256" placeholder="Nhập khóa để tải tự động">
+        <button class="primary" id="filter-button" type="submit">Lọc video <span aria-hidden="true">↗</span></button>
+      </section>
+    </form>
+    <p id="filter-status" class="notification" role="status" aria-live="polite" hidden></p>
+    <section class="panel results" aria-labelledby="results-title">
+      <div class="panel-heading results-heading">
+        <h2 id="results-title">Kết quả</h2>
+        <span id="results-count" class="results-count">0 video</span>
+      </div>
+      <div class="table-scroll" tabindex="0" aria-label="Bảng kết quả video">
+        <table>
+          <thead><tr><th scope="col">Video</th><th scope="col">Lượt xem</th><th scope="col">Ngày đăng</th><th scope="col">Phụ đề</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p id="empty-state" class="empty-state">Nhập nguồn để bắt đầu lọc video.</p>
+    </section>
+  </main>
+  <dialog id="manual-dialog" aria-labelledby="manual-title">
+    <form method="dialog">
+      <div class="panel-heading"><h2 id="manual-title">Tải qua DownSub web</h2><button aria-label="Đóng" class="close">×</button></div>
+      <p id="manual-video" class="manual-video"></p>
+      <p>Mở DownSub, chọn phụ đề của video này rồi lưu dưới dạng TXT, SRT hoặc VTT. Nhập tệp vừa lưu để xuất văn bản sạch.</p>
+      <div class="dialog-actions">
+        <a id="manual-link" class="secondary" target="_blank" rel="noopener noreferrer">Mở DownSub ↗</a>
+        <label class="file-button">Nhập tệp phụ đề<input id="manual-file" type="file" accept=".txt,.srt,.vtt"></label>
+      </div>
+      <p id="manual-status" class="row-status" role="status" aria-live="polite"></p>
+    </form>
+  </dialog>
+</body>
+</html>
