@@ -13,7 +13,8 @@ from threading import Lock
 from urllib.parse import quote
 
 from services import (AppError, MAX_FILE, VIDEO_ID, api_key, clean_subtitle,
-                      fetch_subtitle, filter_videos, sanitize_filename)
+                      fetch_direct_subtitle, fetch_subtitle, filter_videos,
+                      sanitize_filename)
 
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -47,15 +48,20 @@ def validate_video(body):
 
 def download_queued(body, video_id):
     global next_subtitle_at
-    key = api_key(body.get("downsub_key"), "DownSub")
+    raw_key = body.get("downsub_key")
+    if raw_key is not None and not isinstance(raw_key, str):
+        raise AppError("Khóa API DownSub không hợp lệ.")
+    key = api_key(raw_key, "DownSub") if isinstance(raw_key, str) and raw_key.strip() else ""
     language = body.get("language", "")
     if language not in ("", "vi", "en"):
         raise AppError("Hãy chọn Tự động, Tiếng Việt hoặc Tiếng Anh.")
     if not SUBTITLE_LOCK.acquire(blocking=False):
-        raise AppError("DownSub đang xử lý một video ở cửa sổ khác. Hãy thử lại sau.", 409)
+        raise AppError("Hệ thống đang xử lý một video ở cửa sổ khác. Hãy thử lại sau.", 409)
     try:
         time.sleep(max(0.0, next_subtitle_at - time.monotonic()))
-        return fetch_subtitle(key, video_id, language)
+        if key:
+            return fetch_subtitle(key, video_id, language)
+        return fetch_direct_subtitle(video_id, language)
     finally:
         next_subtitle_at = time.monotonic() + 2
         SUBTITLE_LOCK.release()

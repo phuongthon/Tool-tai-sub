@@ -1,5 +1,6 @@
 """Tkinter entry point. Run with: python desktop.py"""
 
+import json
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -8,10 +9,38 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from downsub_web import fetch_web_subtitle
-from services import AppError, filter_videos, sanitize_filename, youtube_url
+from services import AppError, fetch_direct_subtitle, filter_videos, sanitize_filename, youtube_url
 
 
 LANGUAGES = {"Tự động": "", "Tiếng Việt": "vi", "Tiếng Anh": "en"}
+DOWNLOAD_MODES = {
+    "Trực tiếp YouTube": "youtube",
+    "YouTube → DownSub": "auto",
+    "DownSub web": "downsub",
+}
+CONFIG_FILE = Path(__file__).resolve().parent / "config.json"
+
+
+def load_config():
+    """Load saved desktop settings from disk, returning defaults on error."""
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(data):
+    """Persist desktop settings atomically so interruptions never corrupt the file."""
+    temp_file = CONFIG_FILE.with_suffix(".tmp")
+    try:
+        temp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_file.replace(CONFIG_FILE)
+    except OSError:
+        try:
+            temp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def save_transcript(folder, video, transcript):
@@ -38,17 +67,31 @@ def save_transcript(folder, video, transcript):
     raise AppError("Có quá nhiều tệp trùng tên trong thư mục đích.")
 
 
+def _download_subtitle(video_id, language, mode, events):
+    if mode == "downsub":
+        events.put(("row", video_id, "Đang tải qua DownSub…"))
+        return fetch_web_subtitle(video_id, language)
+    events.put(("row", video_id, "Đang tải trực tiếp YouTube…"))
+    try:
+        return fetch_direct_subtitle(video_id, language)
+    except AppError:
+        if mode != "auto":
+            raise
+        events.put(("row", video_id, "Thử tải qua DownSub…"))
+        return fetch_web_subtitle(video_id, language)
+
+
 def subtitle_worker(jobs, events):
     previous_end = 0.0
     while True:
         task = jobs.get()
         if task is None:
             return
-        video, language, folder = task
-        time.sleep(max(0, previous_end + 2 - time.monotonic()))
-        events.put(("row", video["id"], "Đang tải qua DownSub…"))
+        video, language, folder, mode = task
+        delay = 2.0
+        time.sleep(max(0, previous_end + delay - time.monotonic()))
         try:
-            transcript = fetch_web_subtitle(video["id"], language)
+            transcript = _download_subtitle(video["id"], language, mode, events)
             path = save_transcript(folder, video, transcript)
             events.put(("saved", video["id"], path))
         except AppError as exc:
@@ -73,9 +116,13 @@ class Desktop:
         self.minimum = tk.StringVar(value="0")
         self.key = tk.StringVar()
         self.language = tk.StringVar(value="Tiếng Anh")
+        self.download_mode = tk.StringVar(value="Trực tiếp YouTube")
         self.folder = tk.StringVar()
         self.notice = tk.StringVar(value="Nhập nguồn để bắt đầu lọc video.")
+        self._save_job = None
         self.build()
+        self.load_settings()
+        self.bind_auto_save()
         Thread(target=subtitle_worker, args=(self.jobs, self.events), daemon=True).start()
         self.root.after(80, self.receive_events)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -111,8 +158,11 @@ class Desktop:
         ttk.Label(options, text="Ngôn ngữ phụ đề").grid(row=2, column=0, sticky="w")
         ttk.Combobox(options, values=tuple(LANGUAGES), textvariable=self.language,
                      state="readonly").grid(row=2, column=1, sticky="ew")
+        ttk.Label(options, text="Nguồn tải phụ đề").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Combobox(options, values=tuple(DOWNLOAD_MODES), textvariable=self.download_mode,
+                     state="readonly").grid(row=3, column=1, sticky="ew", pady=(6, 0))
         self.filter_button = ttk.Button(options, text="Lọc video", command=self.start_filter)
-        self.filter_button.grid(row=3, column=1, sticky="e", pady=(9, 0))
+        self.filter_button.grid(row=4, column=1, sticky="e", pady=(9, 0))
 
         destination = ttk.Frame(frame)
         destination.grid(row=2, column=0, sticky="ew", pady=(0, 8))
@@ -170,17 +220,60 @@ class Desktop:
             return
         self.sources.delete("1.0", "end")
         self.sources.insert("1.0", content)
+        self.save_settings()
         self.notice.set(f"Đã nhập {source.name}.")
 
     def choose_folder(self):
         selected = filedialog.askdirectory(parent=self.root, mustexist=True)
         if selected:
             self.folder.set(selected)
+            self.save_settings()
+
+    def load_settings(self):
+        data = load_config()
+        if isinstance(data.get("youtube_key"), str):
+            self.key.set(data["youtube_key"])
+        if isinstance(data.get("min_views"), str) and data["min_views"] != "":
+            self.minimum.set(data["min_views"])
+        if data.get("language") in LANGUAGES:
+            self.language.set(data["language"])
+        if data.get("download_mode") in DOWNLOAD_MODES:
+            self.download_mode.set(data["download_mode"])
+        if isinstance(data.get("folder"), str):
+            self.folder.set(data["folder"])
+        if isinstance(data.get("sources"), str) and data["sources"]:
+            self.sources.delete("1.0", "end")
+            self.sources.insert("1.0", data["sources"])
+
+    def save_settings(self):
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+            self._save_job = None
+        save_config({
+            "youtube_key": self.key.get(),
+            "min_views": self.minimum.get(),
+            "language": self.language.get(),
+            "download_mode": self.download_mode.get(),
+            "folder": self.folder.get(),
+            "sources": self.sources.get("1.0", "end-1c"),
+        })
+
+    def schedule_save(self, *_args):
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+        self._save_job = self.root.after(400, self.save_settings)
+
+    def bind_auto_save(self):
+        for var in (self.key, self.minimum, self.language, self.download_mode, self.folder):
+            var.trace_add("write", self.schedule_save)
+        self.sources.bind("<KeyRelease>", self.schedule_save)
+        self.sources.bind("<FocusOut>", lambda _event: self.save_settings())
 
     def start_filter(self):
         if self.pending:
             self.notice.set("Hãy đợi hàng tải hiện tại xử lý xong trước khi lọc lại.")
             return
+        self.save_settings()
         body = {"youtube_key": self.key.get(), "min_views": self.minimum.get(),
                 "sources": self.sources.get("1.0", "end-1c")}
         self.filter_button.state(["disabled"])
@@ -313,15 +406,17 @@ class Desktop:
             return
         self.table.item(video_id, tags=())
         self.table.set(video_id, "status", "Đang chờ")
-        self.details[video_id] = "Đang chờ tải phụ đề qua DownSub web."
+        mode = DOWNLOAD_MODES.get(self.download_mode.get(), "youtube")
+        self.details[video_id] = "Đang chờ tải phụ đề."
         self.notice.set(self.details[video_id])
         self.pending.add(video_id)
-        self.jobs.put((self.videos[video_id], LANGUAGES[self.language.get()], folder))
+        self.jobs.put((self.videos[video_id], LANGUAGES[self.language.get()], folder, mode))
 
     def close(self):
         if self.pending:
             messagebox.showinfo("Đang tải phụ đề", "Hãy đợi hàng tải kết thúc trước khi đóng công cụ.", parent=self.root)
             return
+        self.save_settings()
         self.jobs.put(None)
         self.root.destroy()
 

@@ -4,6 +4,14 @@ const field = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("vi-VN");
 const date = new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium", timeZone: "Asia/Ho_Chi_Minh" });
 const maxFile = 2 * 1024 * 1024;
+const STORAGE_KEY = "yt_sub_tool_settings_v1";
+const SETTING_FIELDS = [
+  ["youtubeKey", "youtube-key"],
+  ["downsubKey", "downsub-key"],
+  ["minimum", "minimum"],
+  ["language", "language"],
+  ["sources", "sources"],
+];
 const queue = [];
 let draining = false;
 let manualJob = null;
@@ -82,11 +90,7 @@ function renderVideo(video) {
   const job = { video, button, manual, rowStatus };
   button.addEventListener("click", () => {
     const key = field("downsub-key").value.trim();
-    if (!key) {
-      openManual(job);
-      return;
-    }
-    if (!validKey(key)) {
+    if (key && !validKey(key)) {
       status(rowStatus, "Khóa API DownSub sai định dạng.", true);
       field("downsub-key").focus();
       return;
@@ -123,8 +127,44 @@ function validKey(value) {
   return /^[A-Za-z0-9_.~+/=-]{16,256}$/.test(value);
 }
 
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== "object") return;
+    for (const [key, id] of SETTING_FIELDS) {
+      const value = saved[key];
+      if (typeof value !== "string") continue;
+      if (id === "language" && !["", "vi", "en"].includes(value)) continue;
+      if (id === "minimum" && value === "") continue;
+      field(id).value = value;
+    }
+  } catch {
+    // Ignore storage access or parse errors so the page still works normally.
+  }
+}
+
+function saveSettings() {
+  try {
+    const payload = {};
+    for (const [key, id] of SETTING_FIELDS) payload[key] = field(id).value;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+loadSettings();
+for (const [, id] of SETTING_FIELDS) {
+  const input = field(id);
+  input.addEventListener("input", saveSettings);
+  input.addEventListener("change", saveSettings);
+}
+
 field("filter-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  saveSettings();
   const button = field("filter-button");
   if (button.disabled) return;
   const key = field("youtube-key").value.trim();
@@ -179,6 +219,7 @@ field("source-file").addEventListener("change", async (event) => {
     const value = await fileText(file, /\.txt$/i, 400003, "Danh sách nguồn phải là tệp .txt.");
     if (!value.trim() || value.length > 100000) throw new Error("Danh sách nguồn rỗng hoặc vượt quá 100.000 ký tự.");
     field("sources").value = value;
+    saveSettings();
     status(field("filter-status"), "Đã nhập danh sách nguồn từ " + file.name + ".");
   } catch (error) {
     status(field("filter-status"), error.message, true);
@@ -212,7 +253,7 @@ async function drainQueue() {
   try {
     while (queue.length) {
       const { job, key, language } = queue.shift();
-      status(job.rowStatus, "Đang lấy phụ đề từ DownSub…");
+      status(job.rowStatus, key ? "Đang lấy phụ đề từ DownSub…" : "Đang tải phụ đề trực tiếp từ YouTube…");
       try {
         const body = { ...videoPayload(job.video), downsub_key: key, language };
         await saveDownload(await post("/api/subtitle", body, 60000));

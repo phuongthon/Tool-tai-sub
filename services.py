@@ -400,3 +400,109 @@ def fetch_subtitle(key, video_id, preference):
                               key=lambda track: ("srt", "vtt", "txt").index(track[1]))
     raw = read_remote(Request(url), "DownSub", retry_get=True, deadline=deadline, redirects=2)
     return clean_subtitle(raw, file_format)
+
+
+def _valid_youtube_track_url(value):
+    if not isinstance(value, str) or any(ord(char) < 33 for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return False
+    host = (url.hostname or "").lower()
+    return url.scheme == "https" and (host in YOUTUBE_HOSTS or host.endswith(".youtube.com") or host == "video.google.com")
+
+
+def _find_lang_tracks(catalog, preference):
+    if not isinstance(catalog, dict) or not catalog:
+        return None
+    if preference:
+        for candidate in (preference, f"{preference}-orig"):
+            if catalog.get(candidate):
+                return catalog[candidate]
+        for key, tracks in catalog.items():
+            if isinstance(key, str) and key.lower().split("-")[0] == preference and tracks:
+                return tracks
+        return None
+    for key, tracks in catalog.items():
+        if isinstance(key, str) and key.lower().endswith("-orig") and tracks:
+            return tracks
+    return next((tracks for tracks in catalog.values() if tracks), None)
+
+
+def _pick_youtube_track(info, preference):
+    subtitles = info.get("subtitles") or {}
+    automatic = info.get("automatic_captions") or {}
+    video_lang = (info.get("language") or "").split("-")[0].lower()
+    effective = preference or (video_lang if video_lang in {"en", "vi"} else "")
+    tracks = _find_lang_tracks(subtitles, preference)
+    if not tracks and not preference and video_lang:
+        tracks = _find_lang_tracks(subtitles, video_lang) or _find_lang_tracks(subtitles, "")
+    if not tracks:
+        tracks = _find_lang_tracks(automatic, effective)
+        if not tracks and not preference:
+            tracks = _find_lang_tracks(automatic, "")
+    if not tracks:
+        if preference and (subtitles or automatic):
+            raise AppError(f"YouTube không có phụ đề ngôn ngữ {preference} cho video này.", 404)
+        raise AppError("Video này không có phụ đề trên YouTube.", 404)
+    for fmt in ("srt", "vtt"):
+        for track in tracks:
+            if isinstance(track, dict) and track.get("ext") == fmt and _valid_youtube_track_url(track.get("url")):
+                return fmt, track["url"]
+    raise AppError("YouTube không cung cấp phụ đề định dạng SRT hoặc VTT cho video này.", 404)
+
+
+def fetch_direct_subtitle(video_id, preference="en"):
+    """Fetch and clean YouTube subtitles directly without DownSub."""
+    if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id) or preference not in ("", "vi", "en"):
+        raise AppError("ID video hoặc ngôn ngữ phụ đề không hợp lệ.")
+    try:
+        import yt_dlp
+    except ImportError:
+        yt_dlp = None
+
+    if yt_dlp is not None:
+        opts = {"skip_download": True, "quiet": True, "no_warnings": True, "socket_timeout": 15}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(youtube_url(video_id), download=False)
+        except Exception as exc:
+            message = str(exc)
+            if "429" in message or "Too Many Requests" in message:
+                raise AppError("YouTube đang giới hạn tần suất tải phụ đề. Hãy thử lại sau.", 429) from None
+            if "Private video" in message or "Video unavailable" in message:
+                raise AppError("Video riêng tư hoặc không khả dụng trên YouTube.", 404) from None
+            raise AppError("Không đọc được thông tin phụ đề trực tiếp từ YouTube.", 502) from None
+        if not isinstance(info, dict):
+            raise AppError("Không lấy được dữ liệu video từ YouTube.", 502)
+        fmt, url = _pick_youtube_track(info, preference)
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        raw = read_remote(request, "YouTube", retry_get=True, deadline=time.monotonic() + 30)
+        return clean_subtitle(raw, fmt)
+
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+    except ImportError:
+        raise AppError("Thiếu yt-dlp để tải phụ đề trực tiếp. Cài bằng lệnh: python -m pip install yt-dlp") from None
+
+    try:
+        transcript_list = YouTubeTranscriptApi().list(video_id)
+        if preference:
+            transcript = transcript_list.find_transcript([preference])
+        else:
+            transcript = next(iter(transcript_list), None)
+            if transcript is None:
+                raise AppError("Video này không có phụ đề trên YouTube.", 404)
+        lines = []
+        for item in transcript.fetch():
+            text = " ".join(str(getattr(item, "text", "")).split())
+            if text and (not lines or lines[-1] != text):
+                lines.append(text)
+    except AppError:
+        raise
+    except Exception:
+        raise AppError("Không tải được phụ đề trực tiếp từ YouTube.", 502) from None
+    if not lines:
+        raise AppError("Phụ đề rỗng hoặc không có nội dung văn bản.", 422)
+    return "\n".join(lines) + "\n"

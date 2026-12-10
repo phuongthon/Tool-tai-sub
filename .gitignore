@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.log
 .env
+config.json
 build/
 dist/
 *.spec

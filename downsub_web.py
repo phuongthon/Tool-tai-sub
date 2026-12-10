@@ -1,4 +1,4 @@
-"""Download from the public DownSub page in a headless browser."""
+"""Download from the public DownSub page in a visible browser."""
 
 import re
 from pathlib import Path
@@ -11,6 +11,7 @@ from services import (AppError, MAX_FILE, VIDEO_ID, clean_subtitle, read_remote,
 
 HOME = "https://downsub.com/"
 FORMAT = re.compile(r"^(SRT|VTT|TXT)$", re.I)
+FORMAT_TEXT = re.compile(r"^\s*(?:SRT|VTT|TXT)\s*$", re.I)
 NO_SUB = re.compile(r"no subtitles|subtitles? (?:not found|unavailable)|could not find subtitles|has no subtitles", re.I)
 CHALLENGE = re.compile(r"verify (?:that )?you are human|checking your browser|just a moment|access denied|complete the captcha", re.I)
 LANG_NAMES = {
@@ -45,13 +46,13 @@ def open_tracks(page, video_id):
         if response.status == 429:
             raise AppError("DownSub web đang giới hạn tần suất. Hãy thử lại sau.", 429)
         if response.status == 403:
-            raise AppError("DownSub web từ chối truy cập từ trình duyệt ẩn (HTTP 403).", 403)
+            raise AppError("DownSub web từ chối truy cập từ trình duyệt (HTTP 403).", 403)
         raise AppError(f"DownSub web từ chối hoặc lỗi tải trang (HTTP {response.status}).", 502)
     if not valid_download_url(page.url):
         raise AppError("Trang DownSub chuyển hướng ra ngoài miền cho phép.", 502)
     if CHALLENGE.search(page.title()):
         raise AppError("DownSub yêu cầu xác minh trong trình duyệt. Hãy thử lại sau hoặc dùng API DownSub.", 403)
-    controls = page.get_by_role("button", name=FORMAT).or_(page.get_by_role("link", name=FORMAT)).filter(visible=True)
+    controls = page.locator("button, a, [role='button']").filter(has_text=FORMAT_TEXT).filter(visible=True)
     missing = page.get_by_text(NO_SUB).filter(visible=True)
     challenge = page.get_by_text(CHALLENGE).filter(visible=True)
     controls.or_(missing).or_(challenge).first.wait_for(state="visible", timeout=45000)
@@ -110,12 +111,12 @@ def fetch_web_subtitle(video_id, language="en"):
 
     with sync_playwright() as playwright:
         try:
-            browser = playwright.chromium.launch(channel="msedge", headless=True, timeout=12000)
+            browser = playwright.chromium.launch(channel="msedge", headless=False, timeout=12000)
         except Error:
             try:
-                browser = playwright.chromium.launch(headless=True, timeout=12000)
+                browser = playwright.chromium.launch(headless=False, timeout=12000)
             except Error:
-                raise AppError("Không mở được trình duyệt ẩn. Cài Microsoft Edge hoặc chạy: python -m playwright install chromium") from None
+                raise AppError("Không mở được trình duyệt. Cài Microsoft Edge hoặc chạy: python -m playwright install chromium") from None
         with browser:
             try:
                 page = browser.new_page(accept_downloads=True)
