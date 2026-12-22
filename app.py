@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from services import (AppError, MAX_FILE, VIDEO_ID, api_key, clean_subtitle,
                       fetch_direct_subtitle, fetch_subtitle, filter_videos,
-                      sanitize_filename)
+                      sanitize_filename, render_highlights, render_highlight_input)
 
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -96,7 +96,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         if filename:
-            self.send_header("Content-Disposition", f"attachment; filename=phu-de.txt; filename*=UTF-8''{quote(filename, safe='')}")
+            fallback = re.sub(r"[^A-Za-z0-9_.-]", "_", filename) or "download.bin"
+            self.send_header("Content-Disposition", f"attachment; filename={fallback}; filename*=UTF-8''{quote(filename, safe='')}")
         try:
             self.end_headers()
             self.wfile.write(data)
@@ -152,11 +153,21 @@ class LocalHandler(BaseHTTPRequestHandler):
         try:
             if not self.is_local_request():
                 raise AppError("Chỉ chấp nhận yêu cầu cùng nguồn trên máy này.", 403)
-            if self.path not in {"/api/videos", "/api/subtitle", "/api/convert"}:
+            if self.path not in {"/api/videos", "/api/subtitle", "/api/convert", "/api/highlights", "/api/preview"}:
                 raise AppError("Không tìm thấy chức năng.", 404)
             body = self.read_body()
             if self.path == "/api/videos":
                 self.send_json(200, filter_videos(body))
+                return
+            if self.path == "/api/highlights":
+                if body.get("input_text") is not None:
+                    self.send_json(200, render_highlight_input(body))
+                else:
+                    self.send_data(200, render_highlights(body), "application/zip", "highlights.zip")
+                return
+            if self.path == "/api/preview":
+                from services import render_preview
+                self.send_json(200, render_preview(body))
                 return
             video_id, filename = validate_video(body)
             content = download_queued(body, video_id) if self.path == "/api/subtitle" else convert_upload(body)

@@ -16,6 +16,44 @@ const queue = [];
 let draining = false;
 let manualJob = null;
 
+function addHighlightRow() {
+  const row = element("div", "highlight-row");
+  row.innerHTML = '<input class="highlight-title" placeholder="Tiêu đề đoạn" maxlength="100"><input class="highlight-start" type="number" min="0" step="0.01" placeholder="Bắt đầu (giây)"><input class="highlight-end" type="number" min="0" step="0.01" placeholder="Kết thúc (giây)"><button type="button" class="remove-highlight">Xóa</button>';
+  row.querySelector(".remove-highlight").addEventListener("click", () => { if (document.querySelectorAll(".highlight-row").length > 1) row.remove(); });
+  field("highlight-segments").append(row);
+}
+
+field("highlight-file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try { field("highlight-input").value = await fileText(file, /\.txt$/i, 500000, "Chỉ hỗ trợ file .txt."); }
+  catch (error) { status(field("highlight-status"), error.message, true); }
+  event.target.value = "";
+});
+field("render-highlights").addEventListener("click", async () => {
+  const statusNode = field("highlight-status");
+  const inputText = field("highlight-input").value.trim();
+  if (!inputText) { status(statusNode, "Hãy dán nội dung chỉ dẫn hoặc chọn file TXT.", true); return; }
+  const button = field("render-highlights");
+  button.disabled = true; status(statusNode, "Đang tải video và render bằng FFmpeg…");
+  try {
+    const response = await post("/api/highlights", { input_text: inputText, ffmpeg_args: field("ffmpeg-args").value }, 3600000);
+    const result = await response.json();
+    status(statusNode, `${result.message} ${result.clips} đoạn trong ${result.videos} thư mục. Thư mục lưu: ${result.output}`);
+  } catch (error) { status(statusNode, error.message, true); }
+  finally { button.disabled = false; }
+});
+
+field("preview-button").addEventListener("click", async () => {
+  const node = field("preview-status"), filename = field("preview-file").value.trim();
+  if (!filename) { status(node, "Hãy nhập tên file trong video_samples.", true); return; }
+  const button = field("preview-button"); button.disabled = true; status(node, "Đang render preview…");
+  try {
+    const response = await post("/api/preview", { filename, start: field("preview-start").value, end: field("preview-end").value, ffmpeg_args: field("preview-args").value }, 700000);
+    const result = await response.json(); status(node, `${result.message} File: ${result.file}`);
+  } catch (error) { status(node, error.message, true); } finally { button.disabled = false; }
+});
+
 function element(tag, className, content) {
   const node = document.createElement(tag);
   if (className) node.className = className;

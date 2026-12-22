@@ -17,13 +17,14 @@ if %errorlevel%==0 (
     )
 )
 
-if /i "%~1"=="web" (
+if /i "%~1"=="browser" (
     echo Dang khoi dong giao dien Web tai http://127.0.0.1:8765 ...
     start "" "http://127.0.0.1:8765"
-    %PY_CMD% app.py
+    %PY_CMD% app.py --port 8765
 ) else (
-    echo Dang khoi dong ung dung Desktop...
-    %PY_CMD% desktop.py
+    echo Dang khoi dong ung dung desktop...
+    %PY_CMD% -m pip install pywebview
+    %PY_CMD% desktop_web.py
 )
 
 if errorlevel 1 (

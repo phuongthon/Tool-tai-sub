@@ -11,6 +11,7 @@
   <header class="masthead">
     <div class="wrap masthead-inner">
       <div class="identity"><span class="mark" aria-hidden="true">CC</span> Công cụ YouTube</div>
+      <nav class="side-nav"><a href="#highlight-title">✦ Cắt Highlight</a><a href="#results-title">▦ Video đã lọc</a><a href="#highlight-input">⚙ Thiết lập</a></nav>
       <span class="local"><i aria-hidden="true"></i> Chạy cục bộ</span>
     </div>
   </header>
@@ -53,6 +54,26 @@
         <button class="primary" id="filter-button" type="submit">Lọc video <span aria-hidden="true">↗</span></button>
       </section>
     </form>
+    <section class="panel highlight-panel" aria-labelledby="highlight-title">
+      <h2 id="highlight-title">Cắt video highlight</h2>
+      <p class="hint">Tải video YouTube, cắt theo các mốc thời gian và xuất từng đoạn có tiêu đề trong một file ZIP.</p>
+      <label for="highlight-input">Dán nội dung chỉ dẫn hoặc nhập file TXT</label>
+      <textarea id="highlight-input" rows="8" placeholder="https://www.youtube.com/watch?v=... | 00:00-00:50 | Tiêu đề đầy đủ của đoạn"></textarea>
+      <label class="file-button">Chọn file tool_input.txt<input id="highlight-file" type="file" accept=".txt,text/plain"></label>
+      <label for="ffmpeg-args">Mã render FFmpeg <small>tham số sau -t, không nhập -i/-y</small></label>
+      <input id="ffmpeg-args" type="text" value="-c:v libx264 -preset medium -crf 20 -c:a aac">
+      <div class="dialog-actions"><button id="render-highlights" class="primary" type="button">Tải và render highlight</button></div>
+      <p id="highlight-status" class="notification" role="status" aria-live="polite" hidden></p>
+    </section>
+    <section class="panel highlight-panel" aria-labelledby="preview-title">
+      <h2 id="preview-title">Preview code FFmpeg</h2>
+      <p class="hint">Copy video vào thư mục <code>video_samples</code>, rồi nhập tên file để render thử.</p>
+      <input id="preview-file" placeholder="sample.mp4">
+      <div class="grid-fields"><input id="preview-start" type="number" min="0" step="0.01" value="0" placeholder="Bắt đầu (giây)"><input id="preview-end" type="number" min="1" step="0.01" value="10" placeholder="Kết thúc (giây)"></div>
+      <input id="preview-args" value="-c:v libx264 -preset ultrafast -crf 28 -c:a aac">
+      <button id="preview-button" class="primary" type="button">Render preview</button>
+      <p id="preview-status" class="notification" role="status" aria-live="polite" hidden></p>
+    </section>
     <p id="filter-status" class="notification" role="status" aria-live="polite" hidden></p>
     <section class="panel results" aria-labelledby="results-title">
       <div class="panel-heading results-heading">

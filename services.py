@@ -5,6 +5,12 @@ import json
 import re
 import time
 import unicodedata
+import os
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+import shlex
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -40,6 +46,181 @@ def api_key(value, service):
 
 def youtube_url(video_id):
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def render_highlights(body):
+    """Download one YouTube video and render titled highlight clips as a ZIP."""
+    source = body.get("source", "")
+    segments = body.get("segments")
+    ffmpeg_args = body.get("ffmpeg_args", "-c:v libx264 -preset medium -crf 20 -c:a aac")
+    if not isinstance(source, str) or not source.strip() or len(source) > 2048:
+        raise AppError("Hãy nhập link hoặc ID YouTube hợp lệ.")
+    if VIDEO_ID.fullmatch(source.strip()):
+        source = youtube_url(source.strip())
+    elif not source.startswith(("https://", "http://")) or "youtube.com" not in source and "youtu.be" not in source:
+        raise AppError("Nguồn phải là link YouTube hoặc ID video.")
+    if not isinstance(segments, list) or not 1 <= len(segments) <= 50:
+        raise AppError("Hãy nhập từ 1 đến 50 đoạn highlight.")
+    if not isinstance(ffmpeg_args, str) or len(ffmpeg_args) > 1000:
+        raise AppError("Mã FFmpeg không hợp lệ.")
+    try:
+        extra = shlex.split(ffmpeg_args, posix=False)
+    except ValueError as exc:
+        raise AppError(f"Mã FFmpeg sai cú pháp: {exc}") from None
+    if any(token.startswith(("-i", "-filter_complex", "-y")) for token in extra):
+        raise AppError("Mã FFmpeg chỉ được chứa tham số render, không được thêm -i, -y hoặc filter_complex.")
+    try:
+        import yt_dlp
+    except ImportError:
+        raise AppError("Thiếu yt-dlp. Cài bằng: python -m pip install yt-dlp", 500) from None
+    with tempfile.TemporaryDirectory(prefix="yt_highlight_") as temp:
+        folder = Path(temp)
+        source_file = folder / "source.mp4"
+        opts = {"format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best", "outtmpl": str(source_file),
+                "merge_output_format": "mp4", "noplaylist": True, "quiet": True, "no_warnings": True}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([source])
+        except Exception as exc:
+            raise AppError(f"Không tải được video: {exc}", 502) from None
+        candidates = list(folder.glob("source.*"))
+        if not candidates:
+            raise AppError("yt-dlp không tạo được file video.", 502)
+        source_file = candidates[0]
+        zip_path = folder / "highlights.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for index, item in enumerate(segments, 1):
+                if not isinstance(item, dict):
+                    raise AppError(f"Đoạn {index} không hợp lệ.")
+                title = str(item.get("title", f"highlight_{index}"))[:100]
+                title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip() or f"highlight_{index}"
+                try:
+                    start = float(item.get("start")); end = float(item.get("end"))
+                except (TypeError, ValueError):
+                    raise AppError(f"Đoạn {index}: mốc thời gian không hợp lệ.") from None
+                if not 0 <= start < end or end - start > 86400:
+                    raise AppError(f"Đoạn {index}: cần 0 ≤ bắt đầu < kết thúc.")
+                output = folder / f"{index:02d} - {title}.mp4"
+                command = ["ffmpeg", "-y", "-ss", str(start), "-i", str(source_file), "-t", str(end - start), *extra, str(output)]
+                try:
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=3600)
+                except FileNotFoundError:
+                    raise AppError("Không tìm thấy FFmpeg. Hãy cài FFmpeg và thêm vào PATH.", 500) from None
+                except subprocess.TimeoutExpired:
+                    raise AppError(f"Render đoạn {index} quá thời gian cho phép.", 504) from None
+                if result.returncode or not output.exists():
+                    raise AppError(f"FFmpeg lỗi ở đoạn {index}: {result.stderr[-500:]}", 422)
+                archive.write(output, output.name)
+        return zip_path.read_bytes()
+
+
+def _parse_highlight_input(text):
+    rows = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        match = re.match(r"^(https?://(?:www\.)?(?:youtube\.com|youtu\.be)/\S+)\s*\|\s*([0-9:.]+)\s*-\s*([0-9:.]+)\s*\|\s*(.+)$", line)
+        if not match:
+            raise AppError(f"Dòng {line_no} sai định dạng. Cần: link | bắt đầu-kết thúc | tiêu đề.")
+        def seconds(value):
+            parts = [float(part) for part in value.split(":")]
+            return parts[0] if len(parts) == 1 else parts[-1] + 60 * parts[-2] + (3600 * parts[-3] if len(parts) == 3 else 0)
+        start, end = seconds(match.group(2)), seconds(match.group(3))
+        if not 0 <= start < end:
+            raise AppError(f"Dòng {line_no}: mốc thời gian không hợp lệ.")
+        rows.append({"source": match.group(1), "start": start, "end": end, "title": match.group(4).strip()})
+    if not rows:
+        raise AppError("Nội dung input không có dòng hợp lệ.")
+    return rows
+
+
+def render_preview(body):
+    sample_root = Path(__file__).resolve().parent / "video_samples"
+    name = body.get("filename")
+    if not isinstance(name, str) or Path(name).name != name:
+        raise AppError("Hãy nhập tên file video trong video_samples.")
+    source = sample_root / name
+    if not source.is_file():
+        raise AppError("Không tìm thấy video mẫu trong video_samples.")
+    try:
+        start, end = float(body.get("start", 0)), float(body.get("end", 10))
+    except (TypeError, ValueError):
+        raise AppError("Mốc thời gian không hợp lệ.") from None
+    args = body.get("ffmpeg_args", "-c:v libx264 -preset ultrafast -crf 28 -c:a aac")
+    if not 0 <= start < end or end - start > 300 or not isinstance(args, str) or len(args) > 1000:
+        raise AppError("Preview cần mốc hợp lệ và tối đa 5 phút.")
+    try:
+        extra = shlex.split(args, posix=False)
+    except ValueError as exc:
+        raise AppError(f"Mã FFmpeg sai cú pháp: {exc}") from None
+    if any(token.startswith(("-i", "-y", "-filter_complex")) for token in extra):
+        raise AppError("Không nhập -i, -y hoặc filter_complex.")
+    target_dir = Path(__file__).resolve().parent / "output" / "preview"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    output = target_dir / f"preview_{int(time.time())}.mp4"
+    command = ["ffmpeg", "-y", "-ss", str(start), "-i", str(source), "-t", str(end - start), *extra, str(output)]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    except FileNotFoundError:
+        raise AppError("Không tìm thấy FFmpeg trong PATH.", 500) from None
+    if proc.returncode or not output.exists():
+        raise AppError(f"FFmpeg preview lỗi: {proc.stderr[-500:]}", 422)
+    return {"message": "Preview đã render xong.", "file": str(output), "command": " ".join(command)}
+
+
+def render_highlight_input(body):
+    """Process the user's one-line input, persist separate output folders, and zip them."""
+    text = body.get("input_text")
+    if not isinstance(text, str) or len(text) > 500_000:
+        raise AppError("Input highlight trống hoặc quá lớn.")
+    rows = _parse_highlight_input(text)
+    output_root = Path(__file__).resolve().parent / "output"
+    output_root.mkdir(exist_ok=True)
+    result_zip = output_root / "highlights_export.zip"
+    grouped = {}
+    for row in rows:
+        parsed = urlsplit(row["source"])
+        video_id = parse_qs(parsed.query).get("v", [""])[0] if "youtu.be" not in (parsed.hostname or "") else parsed.path.strip("/")
+        if not VIDEO_ID.fullmatch(video_id):
+            raise AppError(f"Link YouTube không có video ID hợp lệ: {row['source']}")
+        grouped.setdefault(video_id, {"source": youtube_url(video_id), "items": []})["items"].append(row)
+    with tempfile.TemporaryDirectory(prefix="yt_batch_") as temp:
+        temp = Path(temp)
+        with zipfile.ZipFile(result_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            for video_no, group in enumerate(grouped.values(), 1):
+                source, items = group["source"], group["items"]
+                folder = output_root / f"{video_no:02d} - video_{video_no}"
+                folder.mkdir(parents=True, exist_ok=True)
+                source_file = temp / f"source_{video_no}.mp4"
+                try:
+                    import yt_dlp
+                    with yt_dlp.YoutubeDL({"format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best", "outtmpl": str(source_file), "merge_output_format": "mp4", "noplaylist": True, "quiet": True}) as ydl:
+                        info = ydl.extract_info(source, download=True)
+                except ImportError:
+                    raise AppError("Thiếu yt-dlp. Cài bằng: python -m pip install yt-dlp", 500) from None
+                except Exception as exc:
+                    raise AppError(f"Không tải được video: {exc}", 502) from None
+                real_source = next(iter(temp.glob(f"source_{video_no}.*")), source_file)
+                folder_name = sanitize_filename((info or {}).get("title", f"video_{video_no}"), f"{video_no:02d}")[:-4]
+                folder = output_root / f"{video_no:02d} - {folder_name}"
+                folder.mkdir(parents=True, exist_ok=True)
+                for clip_no, item in enumerate(items, 1):
+                    safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", item["title"]).strip()[:140] or f"highlight_{clip_no}"
+                    out = folder / f"{clip_no:02d} - {safe_title}.mp4"
+                    cmd = ["ffmpeg", "-y", "-ss", str(item["start"]), "-i", str(real_source), "-t", str(item["end"] - item["start"]), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", str(out)]
+                    try:
+                        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+                    except FileNotFoundError:
+                        raise AppError("Không tìm thấy FFmpeg trong PATH.", 500) from None
+                    if proc.returncode or not out.exists():
+                        raise AppError(f"FFmpeg lỗi ở đoạn {clip_no}: {proc.stderr[-500:]}", 422)
+                    txt = out.with_suffix(".txt")
+                    txt.write_text(item["title"] + "\n", encoding="utf-8")
+                    archive.write(out, str(out.relative_to(output_root)))
+                    archive.write(txt, str(txt.relative_to(output_root)))
+    result_zip.unlink(missing_ok=True)
+    return {"message": "Đã render xong các highlight.", "output": str(output_root), "videos": len(grouped), "clips": len(rows)}
 
 
 def parse_source(value):
